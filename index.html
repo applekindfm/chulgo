@@ -138,10 +138,11 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
 
   <section class="panel" id="upload" hidden>
     <h2>상판부 올리기</h2>
-    <p>그날 상판부 엑셀(data 시트)을 고르면, 상품명별로 합산해 미리 보여 드려요. 수기로 고친 뒤 다시 올려도 체크한 기록은 그대로 남아요.</p>
+    <p>월판부(또는 일판부) 엑셀을 고르고 출고일을 고르면, 그날 발송분만 상품명별로 합산해 미리 보여 드려요. 고른 날짜 하루치만 반영되고, 수기로 고친 뒤 다시 올려도 체크한 기록은 그대로 남아요.</p>
     <div class="prow">
       <input type="file" id="file" accept=".xlsx,.xls">
-      <label>출고일 <input type="date" id="upDate"></label>
+      <label id="upDayWrap" hidden>출고일 <select id="upDay"></select></label>
+      <label id="upDateWrap">출고일 <input type="date" id="upDate"></label>
     </div>
     <div id="preview"></div>
   </section>
@@ -423,27 +424,63 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
   }
   window.__parseSangpanbu = parseSangpanbu; // 검증용
 
-  var pending = null;
-  $("upDate").addEventListener("change", function () { $("upDate").dataset.touched = "1"; if (pending) preview(); });
+  // 발송일 칸 → YYYY-MM-DD (엑셀 날짜 일련번호 또는 '2026-12-01' 같은 글자)
+  function rowDate(r) {
+    var v = r["발송일"];
+    if (typeof v === "number" && v > 30000 && v < 80000) return new Date(Math.round((Math.floor(v) - 25569) * 864e5)).toISOString().slice(0, 10);
+    var m = String(v == null ? "" : v).match(/(20\d{2})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/);
+    return m ? m[1] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[3]).slice(-2) : "";
+  }
+  var pending = null, fileRows = null, fileByDate = null;
+  function pickRows() {
+    var useDay = !$("upDayWrap").hidden;
+    var date = useDay ? $("upDay").value : $("upDate").value;
+    var rows = useDay ? (fileByDate[date] || []) : fileRows;
+    pending = parseSangpanbu(rows);
+    if (!pending.length) { $("preview").innerHTML = '<div class="warnbox">' + label(date) + ' 발송분에 합산할 품목이 없어요.</div>'; pending = null; return; }
+    preview();
+  }
+  $("upDate").addEventListener("change", function () { $("upDate").dataset.touched = "1"; if (fileRows) pickRows(); });
+  $("upDay").addEventListener("change", function () { if (fileRows) pickRows(); });
   $("file").addEventListener("change", function () {
     var f = $("file").files[0]; if (!f) return;
-    var m = f.name.match(/(\d{2})-(\d{2})-(\d{2})/);
-    if (m) { $("upDate").value = "20" + m[1] + "-" + m[2] + "-" + m[3]; $("upDate").dataset.touched = "1"; }
+    pending = null; fileRows = null; fileByDate = null;
     $("preview").innerHTML = "<p>파일 읽는 중…</p>";
     if (!window.XLSX) { $("preview").innerHTML = '<div class="warnbox">엑셀 읽기 도구를 불러오지 못했어요. 새로고침 후 다시 해 주세요.</div>'; return; }
     f.arrayBuffer().then(function (buf) {
       var wb = XLSX.read(buf, { type: "array" });
       var ws = wb.Sheets["data"];
       if (!ws) throw new Error("'data' 시트가 없어요. 상판부 파일이 맞는지 확인해 주세요.");
-      var rows = XLSX.utils.sheet_to_json(ws, { defval: "" });
-      pending = parseSangpanbu(rows);
-      if (!pending.length) throw new Error("합산할 품목이 없어요.");
-      preview();
+      fileRows = XLSX.utils.sheet_to_json(ws, { defval: "" });
+      fileByDate = {};
+      var noDate = 0;
+      fileRows.forEach(function (r) {
+        if (r["상품명"] == null || String(r["상품명"]).trim() === "" || String(r["구분"] == null ? "" : r["구분"]).trim() === "계") return;
+        var d = rowDate(r);
+        if (!d) { noDate++; return; }
+        (fileByDate[d] = fileByDate[d] || []).push(r);
+      });
+      var dates = Object.keys(fileByDate).sort().reverse();
+      if (dates.length) {
+        // 발송일이 있는 파일(월판부): 날짜를 골라 그날치만 반영
+        var today = kstToday();
+        $("upDay").innerHTML = dates.map(function (d) { return '<option value="' + d + '">' + label(d) + ' · ' + fileByDate[d].length + '줄</option>'; }).join("");
+        $("upDay").value = fileByDate[today] ? today : dates[0];
+        $("upDayWrap").hidden = false; $("upDateWrap").hidden = true;
+        if (noDate) setStatus("발송일이 비어 있는 줄 " + noDate + "개는 빼고 읽었어요.", true);
+      } else {
+        // 발송일이 없는 파일: 파일 이름이나 직접 고른 날짜로 전부 반영
+        var m = f.name.match(/(\d{2})-(\d{2})-(\d{2})/);
+        if (m) { $("upDate").value = "20" + m[1] + "-" + m[2] + "-" + m[3]; $("upDate").dataset.touched = "1"; }
+        $("upDayWrap").hidden = true; $("upDateWrap").hidden = false;
+      }
+      pickRows();
     }).catch(function (e) { pending = null; $("preview").innerHTML = '<div class="warnbox">' + esc(e.message) + '</div>'; });
   });
   function li(a) { return a.length ? "<ul>" + a.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>" : ""; }
+  function upDateValue() { return !$("upDayWrap").hidden ? $("upDay").value : $("upDate").value; }
   function preview() {
-    var date = $("upDate").value;
+    var date = upDateValue();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { $("preview").innerHTML = '<div class="warnbox">출고일을 골라 주세요.</div>'; return; }
     $("preview").innerHTML = "<p>바뀌는 내용 확인 중…</p>";
     api({ action: "upload", date: date, items: pending, dryRun: true }).then(function (r) {
@@ -454,17 +491,18 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
         (r.removed.length ? "<b>삭제 " + r.removed.length + "</b>" + li(r.removed) : "") +
         (r.kept.length ? "<b>상판부에서 빠졌지만 이미 체크돼 있어 남겨 둘 품목</b>" + li(r.kept) : "") +
         (r.warn.length ? '<div class="warnbox">' + r.warn.map(esc).join("<br>") + "</div>" : "") +
-        (none ? "<p>바뀐 내용이 없어요.</p>" : "") + '</div>' +
+        (none ? "<p>바뀐 내용이 없어요.</p>" : "") +
+        (date < kstToday() && (r.added.length || r.changed.length) ? '<div class="warnbox">지난 날짜예요. 새로 추가되거나 늘어난 수량은 그날 미출고로 잡혀요. 실제로 그날 나갔다면 반영 후 체크해 주시고, 오늘 나가는 주문이면 오늘 날짜로 적어 주세요.</div>' : "") + '</div>' +
         '<div class="prow"><button type="button" class="btn red" id="upGo"' + (none ? " disabled" : "") + '>반영하기</button><button type="button" class="btn" id="upCancel">취소</button></div>';
     }).catch(function (e) { $("preview").innerHTML = '<div class="warnbox">' + esc(e.message) + '</div>'; });
   }
   $("preview").addEventListener("click", function (ev) {
-    if (ev.target.id === "upCancel") { pending = null; $("file").value = ""; $("preview").innerHTML = ""; return; }
+    if (ev.target.id === "upCancel") { pending = null; fileRows = null; $("file").value = ""; $("preview").innerHTML = ""; $("upDayWrap").hidden = true; $("upDateWrap").hidden = false; return; }
     if (ev.target.id !== "upGo" || !pending) return;
     ev.target.disabled = true; ev.target.textContent = "반영 중…";
-    var date = $("upDate").value;
+    var date = upDateValue();
     api({ action: "upload", date: date, items: pending, dryRun: false }).then(function (r) {
-      pending = null; $("file").value = "";
+      pending = null;
       $("preview").innerHTML = '<p>반영했어요: 추가 ' + r.added.length + ', 수량 변경 ' + r.changed.length + ', 삭제 ' + r.removed.length + ' · 총 ' + r.boxes + '박스</p>';
       if (date === state.date) load(true); else go(date);
     }).catch(function (e) { ev.target.disabled = false; ev.target.textContent = "반영하기"; setStatus(e.message, true); $("preview").insertAdjacentHTML("beforeend", '<div class="warnbox">' + esc(e.message) + '</div>'); });
