@@ -387,6 +387,8 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
   var SUBS = ["사과사색", "아침사과"];
   var ZESTY = ["제스티", "주르데"];
   var GORDER = { "생과": 0, "구독": 1, "어글리어스": 2, "가공품": 3 };
+  // 출고 체크에서 빼는 거래처 (택배·인편으로 나가는 것만 파악)
+  var EXCLUDE = ["경하청과", "마담주", "안동청과"];
   function nos(s) { return String(s == null ? "" : s).replace(/\s/g, ""); }
   function groupOf(name) {
     var s = nos(name);
@@ -405,7 +407,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
   }
   function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
   function parseSangpanbu(rows) {
-    var agg = {}, list = [];
+    var agg = {}, list = [], excluded = {};
     rows.forEach(function (r) {
       var name = r["상품명"];
       if (name == null || String(name).trim() === "") return;
@@ -413,6 +415,8 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
       name = String(name).trim().replace(/\s+/g, " ");
       if (nos(name).indexOf("택배비") >= 0) return;
       var q = Number(r["수량"]); if (!isFinite(q)) q = 0;
+      var vendor = nos(r["거래처"]), ex = EXCLUDE.filter(function (k) { return vendor.indexOf(k) >= 0; })[0];
+      if (ex) { excluded[ex] = (excluded[ex] || 0) + q; return; }
       var note = noteOf(r), key = name + "|" + note;
       if (!agg[key]) { agg[key] = { name: name, note: note, qty: 0 }; list.push(agg[key]); }
       agg[key].qty += q;
@@ -420,6 +424,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     list = list.filter(function (x) { return x.qty > 0; });
     list.forEach(function (x) { x.group = groupOf(x.name); });
     list.sort(function (a, b) { return (GORDER[a.group] - GORDER[b.group]) || cmp(a.name, b.name) || cmp(a.note, b.note); });
+    lastExcluded = excluded;
     return list;
   }
   window.__parseSangpanbu = parseSangpanbu; // 검증용
@@ -431,13 +436,13 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     var m = String(v == null ? "" : v).match(/(20\d{2})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/);
     return m ? m[1] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[3]).slice(-2) : "";
   }
-  var pending = null, fileRows = null, fileByDate = null;
+  var pending = null, fileRows = null, fileByDate = null, lastExcluded = {};
   function pickRows() {
     var useDay = !$("upDayWrap").hidden;
     var date = useDay ? $("upDay").value : $("upDate").value;
     var rows = useDay ? (fileByDate[date] || []) : fileRows;
     pending = parseSangpanbu(rows);
-    if (!pending.length) { $("preview").innerHTML = '<div class="warnbox">' + label(date) + ' 발송분에 합산할 품목이 없어요.</div>'; pending = null; return; }
+    if (!pending.length) { $("preview").innerHTML = '<div class="warnbox">' + label(date) + ' 발송분에 출고 체크할 품목이 없어요.' + exText() + '</div>'; pending = null; return; }
     preview();
   }
   $("upDate").addEventListener("change", function () { $("upDate").dataset.touched = "1"; if (fileRows) pickRows(); });
@@ -478,6 +483,10 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     }).catch(function (e) { pending = null; $("preview").innerHTML = '<div class="warnbox">' + esc(e.message) + '</div>'; });
   });
   function li(a) { return a.length ? "<ul>" + a.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>" : ""; }
+  function exText() {
+    var k = Object.keys(lastExcluded || {});
+    return k.length ? ' (뺀 거래처: ' + k.map(function (x) { return esc(x) + ' ' + lastExcluded[x] + '박스'; }).join(', ') + ')' : '';
+  }
   function upDateValue() { return !$("upDayWrap").hidden ? $("upDay").value : $("upDate").value; }
   function preview() {
     var date = upDateValue();
@@ -485,7 +494,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     $("preview").innerHTML = "<p>바뀌는 내용 확인 중…</p>";
     api({ action: "upload", date: date, items: pending, dryRun: true }).then(function (r) {
       var none = !r.added.length && !r.changed.length && !r.removed.length;
-      $("preview").innerHTML = '<div class="diff"><p><b style="display:inline">' + label(date) + '</b> · ' + r.items + '개 품목, ' + r.boxes + '박스</p>' +
+      $("preview").innerHTML = '<div class="diff"><p><b style="display:inline">' + label(date) + '</b> · ' + r.items + '개 품목, ' + r.boxes + '박스' + exText() + '</p>' +
         (r.added.length ? "<b>추가 " + r.added.length + "</b>" + li(r.added) : "") +
         (r.changed.length ? "<b>수량 변경 " + r.changed.length + "</b>" + li(r.changed) : "") +
         (r.removed.length ? "<b>삭제 " + r.removed.length + "</b>" + li(r.removed) : "") +
